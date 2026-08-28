@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -297,17 +298,74 @@ func (m Model) createAlertCmd() tea.Cmd {
 	}
 }
 
+// metricWindows are the spans the overlay cycles through with `w`.
+var metricWindows = []struct {
+	label string
+	span  time.Duration
+}{
+	{"1h", time.Hour},
+	{"6h", 6 * time.Hour},
+	{"24h", 24 * time.Hour},
+	{"7d", 7 * 24 * time.Hour},
+}
+
+// loadDropletMetricsCmd fetches the currently selected metric kind over the
+// currently selected window. CPU keeps its own path: the API reports it as
+// per-mode counters, and summing the non-idle modes is what makes the number
+// mean "busy".
 func (m Model) loadDropletMetricsCmd(id int) tea.Cmd {
 	m.busy = true
+	kind := do.MetricKinds[m.metricKindIdx]
+	window := metricWindows[m.metricWindowIdx].span
+	api := m.api
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		samples, err := m.api.GetDropletCPULastHour(ctx, id)
+
+		if kind == "cpu" && window == time.Hour {
+			samples, err := api.GetDropletCPULastHour(ctx, id)
+			if err != nil {
+				return apiErrMsg{err: err}
+			}
+			return dropletMetricsLoadedMsg{samples: samples}
+		}
+
+		end := time.Now()
+		series, err := api.GetDropletMetric(ctx, kind, id, end.Add(-window), end, do.MetricOptions{
+			Interface: "public",
+			Direction: "inbound",
+		})
 		if err != nil {
 			return apiErrMsg{err: err}
 		}
-		return dropletMetricsLoadedMsg{samples: samples}
+		return dropletMetricsLoadedMsg{samples: mergeSeries(series), series: series}
 	}
+}
+
+// mergeSeries sums the series at each timestamp, which is the right reduction
+// for the counters the API splits by mode or interface.
+func mergeSeries(series []do.MetricSeries) []do.MetricSample {
+	if len(series) == 0 {
+		return nil
+	}
+	if len(series) == 1 {
+		return series[0].Samples
+	}
+	sums := map[int64]float64{}
+	when := map[int64]time.Time{}
+	for _, s := range series {
+		for _, p := range s.Samples {
+			ts := p.When.Unix()
+			sums[ts] += p.Value
+			when[ts] = p.When
+		}
+	}
+	out := make([]do.MetricSample, 0, len(sums))
+	for ts, v := range sums {
+		out = append(out, do.MetricSample{When: when[ts], Value: v})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].When.Before(out[j].When) })
+	return out
 }
 
 func (m Model) updateDropletMetrics(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea.Cmd) {
@@ -318,7 +376,17 @@ func (m Model) updateDropletMetrics(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea.
 	if m.busy {
 		return m, cmds
 	}
-	if key.Matches(k, m.keys.Refresh) {
+	switch k.String() {
+	case "r":
+		cmds = append(cmds, m.loadDropletMetricsCmd(m.selectedDropletID))
+	case "left", "h":
+		m.metricKindIdx = (m.metricKindIdx + len(do.MetricKinds) - 1) % len(do.MetricKinds)
+		cmds = append(cmds, m.loadDropletMetricsCmd(m.selectedDropletID))
+	case "right", "l":
+		m.metricKindIdx = (m.metricKindIdx + 1) % len(do.MetricKinds)
+		cmds = append(cmds, m.loadDropletMetricsCmd(m.selectedDropletID))
+	case "w":
+		m.metricWindowIdx = (m.metricWindowIdx + 1) % len(metricWindows)
 		cmds = append(cmds, m.loadDropletMetricsCmd(m.selectedDropletID))
 	}
 	return m, cmds
@@ -326,8 +394,10 @@ func (m Model) updateDropletMetrics(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea.
 
 func (m Model) viewDropletMetrics() string {
 	var b strings.Builder
+	kind := do.MetricKinds[m.metricKindIdx]
+	window := metricWindows[m.metricWindowIdx].label
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(
-		fmt.Sprintf("Droplet %d — CPU last hour", m.selectedDropletID)) + "\n\n")
+		fmt.Sprintf("Droplet %d — %s, last %s", m.selectedDropletID, kind, window)) + "\n\n")
 	if len(m.dropletMetrics) == 0 {
 		b.WriteString(lipgloss.NewStyle().Faint(true).Render("(no data — press r to load)") + "\n")
 	} else {
@@ -339,8 +409,18 @@ func (m Model) viewDropletMetrics() string {
 		last := m.dropletMetrics[len(m.dropletMetrics)-1].When
 		b.WriteString(fmt.Sprintf("from %s\nto   %s\n",
 			first.Format("15:04:05"), last.Format("15:04:05")))
+		// Several kinds come back split by mode, interface or mountpoint; the
+		// graph sums them, so name the parts underneath it.
+		if len(m.dropletSeries) > 1 {
+			b.WriteString("\nseries:\n")
+			for _, s := range m.dropletSeries {
+				st := summarizeSamples(s.Samples)
+				fmt.Fprintf(&b, "  %-40s min %.2f avg %.2f max %.2f\n", shorten(s.Label, 40), st.Min, st.Avg, st.Max)
+			}
+		}
 	}
-	b.WriteString("\n" + lipgloss.NewStyle().Faint(true).Render("Keys: esc back | r refresh") + "\n")
+	b.WriteString("\n" + lipgloss.NewStyle().Faint(true).Render(
+		"Keys: esc back | r refresh | ←/→ metric | w window") + "\n")
 	return b.String()
 }
 

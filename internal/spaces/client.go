@@ -56,9 +56,11 @@ type BucketRow struct {
 
 type ObjectRow struct {
 	Key          string
+	Name         string
 	Size         int64
 	LastModified time.Time
 	StorageClass string
+	ETag         string
 }
 
 func (c *Client) ListBuckets(ctx context.Context) ([]BucketRow, error) {
@@ -145,17 +147,27 @@ func (c *Client) DeleteObject(ctx context.Context, bucket, key string) error {
 	return err
 }
 
+// DeleteObjects removes many keys at once. S3 caps a single request at 1000
+// keys, so the list is chunked.
 func (c *Client) DeleteObjects(ctx context.Context, bucket string, keys []string) error {
-	if len(keys) == 0 {
-		return nil
+	for start := 0; start < len(keys); start += deleteBatchSize {
+		end := min(start+deleteBatchSize, len(keys))
+		objs := make([]types.ObjectIdentifier, 0, end-start)
+		for _, k := range keys[start:end] {
+			if strings.TrimSpace(k) == "" {
+				continue
+			}
+			objs = append(objs, types.ObjectIdentifier{Key: aws.String(k)})
+		}
+		if len(objs) == 0 {
+			continue
+		}
+		if _, err := c.s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(bucket),
+			Delete: &types.Delete{Objects: objs},
+		}); err != nil {
+			return err
+		}
 	}
-	objs := make([]types.ObjectIdentifier, 0, len(keys))
-	for _, k := range keys {
-		objs = append(objs, types.ObjectIdentifier{Key: aws.String(k)})
-	}
-	_, err := c.s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-		Bucket: aws.String(bucket),
-		Delete: &types.Delete{Objects: objs},
-	})
-	return err
+	return nil
 }

@@ -21,12 +21,12 @@ import (
 func inTextInputState(st state) bool {
 	switch st {
 	case stateCreateDroplet, stateCreateVolume, stateCreateReservedIP,
-		stateCreateDomain, stateCreateRecord, stateCreateBucket,
+		stateCreateDomain, stateCreateRecord,
 		stateCreateVPC, stateResizeVolume, stateSnapshotName, stateAI,
 		stateDropletSnapName, stateDropletResize, stateDropletRename,
 		stateDropletRebuild, stateCreateFirewall, stateFirewallAddRule,
 		stateImageTagFilter, stateImageRename, stateImageTransfer,
-		stateCreateAlert:
+		stateCreateAlert, stateBrowseForm, stateBrowseFilter:
 		return true
 	default:
 		return false
@@ -53,8 +53,11 @@ func (m Model) canSwitchTabNow() bool {
 func tabSwitchAllowed(st state) bool {
 	switch st {
 	case stateDroplets, stateVolumes, stateOpsLog,
-		stateSnapshots, stateReservedIPs, stateFirewalls, stateDomains, stateSpaces,
+		stateSnapshots, stateReservedIPs, stateFirewalls, stateDomains,
 		stateAccount, stateVPCs, stateImages, stateAlerts:
+		// NOTE: stateBrowse is deliberately excluded — its panes bind single
+		// letters of their own, and a tab key would shadow them. `esc` walks
+		// back out of the browser to the droplets tab.
 		// NOTE: stateAI is intentionally excluded — it owns text inputs and
 		// would swallow the user's prompt characters into tab switching.
 		// Esc/q work to leave the AI tab when its inputs are unfocused.

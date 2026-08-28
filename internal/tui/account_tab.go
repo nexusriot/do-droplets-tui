@@ -78,6 +78,16 @@ func (m Model) viewAccount() string {
 		out += fmt.Sprintf("%-22s  %s\n", "Generated at:", b.GeneratedAt)
 	}
 
+	// The API's rate-limit budget, as reported by the most recent call. Useful
+	// when a burst of refreshes starts coming back 429.
+	if rl := m.api.RateLimit(); rl.Limit > 0 {
+		out += "\n" + bold.Render("API rate limit") + "\n\n"
+		out += fmt.Sprintf("%-22s  %d of %d\n", "Remaining:", rl.Remaining, rl.Limit)
+		if rl.Reset != "" {
+			out += fmt.Sprintf("%-22s  %s\n", "Resets at:", rl.Reset)
+		}
+	}
+
 	return out + "\n" + legend + "\n" + m.footer()
 }
 

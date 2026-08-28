@@ -419,3 +419,32 @@ func firstIPv4(n *godo.Networks) string {
 	}
 	return ""
 }
+
+// ListDropletsByTag is ListDroplets narrowed to one tag. An empty tag falls
+// back to the unfiltered listing.
+func (c *Client) ListDropletsByTag(ctx context.Context, tag string) ([]DropletRow, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return c.ListDroplets(ctx)
+	}
+	var out []DropletRow
+	err := eachPage(func(opt *godo.ListOptions) (*godo.Response, error) {
+		droplets, resp, err := c.godo.Droplets.ListByTag(ctx, tag, opt)
+		if err != nil {
+			return resp, err
+		}
+		for _, d := range droplets {
+			out = append(out, DropletRow{
+				ID:     d.ID,
+				Name:   d.Name,
+				Region: d.Region.Slug,
+				Size:   d.SizeSlug,
+				Status: d.Status,
+				IPv4:   firstIPv4(d.Networks),
+				Tags:   d.Tags,
+			})
+		}
+		return resp, nil
+	})
+	return out, err
+}

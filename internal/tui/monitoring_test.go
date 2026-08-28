@@ -41,10 +41,10 @@ func TestIsUserImageMode(t *testing.T) {
 
 func TestFirstRegionOf(t *testing.T) {
 	cases := map[string]string{
-		"":              "",
-		"   ":           "",
-		"nyc3":          "nyc3",
-		"nyc3,fra1":     "nyc3",
+		"":          "",
+		"   ":       "",
+		"nyc3":      "nyc3",
+		"nyc3,fra1": "nyc3",
 		// TrimSpace runs on the whole string before the comma split, so
 		// leading whitespace is stripped but the first item keeps any
 		// internal trailing space before the comma.

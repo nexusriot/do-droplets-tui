@@ -154,16 +154,32 @@ func (m Model) updateFirewallPicker(k tea.KeyMsg, cmds []tea.Cmd, add bool) (Mod
 		if add {
 			m.pendingAct = actAddFirewallDroplets
 			m.confirmText = fmt.Sprintf("Add %d droplet(s) to firewall %q?",
-				len(ids), m.firewallDetails.Row.Name)
+				len(ids), m.firewallName())
 		} else {
 			m.pendingAct = actRemoveFirewallDroplets
 			m.confirmText = fmt.Sprintf("Remove %d droplet(s) from firewall %q?",
-				len(ids), m.firewallDetails.Row.Name)
+				len(ids), m.firewallName())
 		}
 		m.confirmReturn = stateFirewallDetails
 		m.st = stateConfirm
 	}
 	return m, cmds
+}
+
+// firewallName and firewallID read the loaded firewall's details, which a
+// failed refresh can clear out from under a screen that is still up.
+func (m Model) firewallName() string {
+	if m.firewallDetails == nil {
+		return "(none loaded)"
+	}
+	return m.firewallDetails.Row.Name
+}
+
+func (m Model) firewallID() string {
+	if m.firewallDetails == nil {
+		return ""
+	}
+	return m.firewallDetails.Row.ID
 }
 
 func (m Model) viewFirewallPicker(add bool) string {
@@ -172,14 +188,14 @@ func (m Model) viewFirewallPicker(add bool) string {
 		verb = "Remove from"
 	}
 	h := lipgloss.NewStyle().Bold(true).Render(
-		fmt.Sprintf("%s firewall %q — pick droplets", verb, m.firewallDetails.Row.Name))
+		fmt.Sprintf("%s firewall %q — pick droplets", verb, m.firewallName()))
 	legend := lipgloss.NewStyle().Faint(true).Render("space toggle | enter confirm | esc cancel")
 	return h + "\n\n" + m.fwPickerTable.View() + "\n\n" + legend
 }
 
 func (m Model) modifyFirewallDropletsCmd(add bool) tea.Cmd {
-	fwID := m.firewallDetails.Row.ID
-	fwName := m.firewallDetails.Row.Name
+	fwID := m.firewallID()
+	fwName := m.firewallName()
 	ids := selectedFromPicker(m.fwPickerSelected)
 	m.fwPickerSelected = map[int]bool{} // reset
 	m.busy = true
@@ -267,7 +283,7 @@ func (m Model) updateFirewallAddRule(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea
 		m.confirmReturn = stateFirewallAddRule
 		m.confirmText = fmt.Sprintf("Add %s rule  %s:%s  sources/dest=%s  to firewall %q?",
 			m.fwAddRuleDir, proto, defaultIfEmpty(ports, "(any)"),
-			strings.Join(addrs, ","), m.firewallDetails.Row.Name)
+			strings.Join(addrs, ","), m.firewallName())
 		m.st = stateConfirm
 		return m, cmds
 	}
@@ -308,7 +324,7 @@ func (m Model) viewFirewallAddRule() string {
 	}
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(
-		fmt.Sprintf("Add rule to firewall %q  [direction: %s]", m.firewallDetails.Row.Name, dir)) + "\n\n")
+		fmt.Sprintf("Add rule to firewall %q  [direction: %s]", m.firewallName(), dir)) + "\n\n")
 	b.WriteString(lipgloss.NewStyle().Faint(true).Render(
 		"Tab move | Ctrl+D toggle in/out | Enter submit | Esc cancel\n"+
 			"Sources/dest empty = 0.0.0.0/0 + ::/0. Protocol: tcp | udp | icmp.") + "\n\n")
@@ -319,8 +335,8 @@ func (m Model) viewFirewallAddRule() string {
 }
 
 func (m Model) modifyFirewallRulesCmd(add bool) tea.Cmd {
-	fwID := m.firewallDetails.Row.ID
-	fwName := m.firewallDetails.Row.Name
+	fwID := m.firewallID()
+	fwName := m.firewallName()
 	in := m.pendingFwInRules
 	out := m.pendingFwOutRules
 	m.pendingFwInRules = nil

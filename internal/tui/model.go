@@ -19,6 +19,9 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/nexusriot/do-droplets-tui/internal/do"
+	"github.com/nexusriot/do-droplets-tui/internal/gradient"
+	"github.com/nexusriot/do-droplets-tui/internal/inference"
+	"github.com/nexusriot/do-droplets-tui/internal/spaces"
 )
 
 type state int
@@ -39,10 +42,6 @@ const (
 	stateSnapshotName // single-field snapshot name input
 
 	stateSnapshots // all-snapshots tab
-
-	stateSpaces
-	stateSpaceObjects
-	stateCreateBucket
 
 	stateReservedIPs
 	stateCreateReservedIP
@@ -85,8 +84,16 @@ const (
 	stateImageTransfer  // single input: target region
 
 	// monitoring
-	stateCreateAlert      // create alert policy form
-	stateDropletMetrics   // CPU sparkline overlay on droplet details
+	stateCreateAlert    // create alert policy form
+	stateDropletMetrics // metrics sparkline overlay on droplet details
+
+	// the declarative resource browser (see browse.go): one state for the
+	// list, one per modal it owns. Every resource added after the original
+	// tabs lives behind these four rather than getting states of its own.
+	stateBrowse
+	stateBrowseForm
+	stateBrowseFilter
+	stateBrowseDetail
 
 	stateConfirm // generic confirm dialog
 )
@@ -114,10 +121,6 @@ const (
 	actUnassignReservedIP
 
 	actDeleteFirewall
-
-	actCreateBucket
-	actDeleteBucket
-	actDeleteObject
 
 	actCreateDomain
 	actDeleteDomain
@@ -157,6 +160,9 @@ const (
 
 	// monitoring
 	actCreateAlertPolicy
+
+	// any action declared by a resource-browser pane
+	actPaneAction
 )
 
 type Options struct {
@@ -165,47 +171,16 @@ type Options struct {
 	DefaultImage  string
 	DefaultTags   string // CSV
 	DefaultIPv6   bool
+	// A deployed Gradient agent answers on its own host with its own key;
+	// these are what the playground's "agent" surface posts to.
+	AgentURL string
+	AgentKey string
 }
 
-// InferenceAPI is implemented by *inference.Client. Defined here to avoid import cycles.
-type InferenceAPI interface {
-	ListModels(context.Context) ([]InferenceModel, error)
-	ChatCompletion(context.Context, InferenceChatReq) (string, int, int, error)
-	Embed(context.Context, string, string) (int, error)
-}
-
-type InferenceModel struct {
-	ID      string
-	OwnedBy string
-}
-
-type InferenceChatReq struct {
-	Model   string
-	System  string
-	User    string
-	MaxToks int
-}
-
-// SpacesAPI is implemented by *spaces.Client. Defined here to avoid import cycles.
-type SpacesAPI interface {
-	ListBuckets(context.Context) ([]SpacesBucketRow, error)
-	CreateBucket(context.Context, string) error
-	DeleteBucket(context.Context, string) error
-	ListObjects(context.Context, string, string) ([]SpacesObjectRow, error)
-	DeleteObject(context.Context, string, string) error
-}
-
-type SpacesBucketRow struct {
-	Name    string
-	Created string
-}
-
-type SpacesObjectRow struct {
-	Key          string
-	SizeBytes    int64
-	LastModified string
-	StorageClass string
-}
+// The inference, Spaces and Gradient clients are used concretely rather than
+// through interfaces: between them they expose several hundred methods, and
+// mirroring that as interfaces would be pure ceremony. The DigitalOcean
+// control plane keeps its `api` seam below, which is what the tests stub.
 
 type api interface {
 	// droplets
@@ -303,6 +278,73 @@ type api interface {
 
 	// metrics
 	GetDropletCPULastHour(context.Context, int) ([]do.MetricSample, error)
+	GetDropletMetric(context.Context, string, int, time.Time, time.Time, do.MetricOptions) ([]do.MetricSeries, error)
+
+	// meta
+	ListRegions(context.Context) ([]do.RegionRow, error)
+	ListSizes(context.Context) ([]do.SizeRow, error)
+	RateLimit() do.RateLimitInfo
+
+	// account-wide action feed
+	ListActions(context.Context) ([]do.ActionRow, error)
+	GetAction(context.Context, int) (*do.ActionRow, error)
+
+	// ssh keys
+	CreateSSHKey(context.Context, string, string) (*godo.Key, error)
+	DeleteSSHKey(context.Context, int) error
+
+	// droplets by tag
+	ListDropletsByTag(context.Context, string) ([]do.DropletRow, error)
+
+	// firewalls: exact-match rule removal
+	RemoveFirewallRulesRaw(context.Context, string, []godo.InboundRule, []godo.OutboundRule) error
+
+	// load balancers
+	ListLoadBalancers(context.Context) ([]do.LoadBalancerRow, error)
+	GetLoadBalancer(context.Context, string) (*do.LoadBalancerDetails, error)
+	CreateLoadBalancer(context.Context, do.CreateLoadBalancerReq) (*godo.LoadBalancer, error)
+	DeleteLoadBalancer(context.Context, string) error
+	AddLoadBalancerDroplets(context.Context, string, ...int) error
+	RemoveLoadBalancerDroplets(context.Context, string, ...int) error
+	AddLoadBalancerForwardingRules(context.Context, string, ...godo.ForwardingRule) error
+	RemoveLoadBalancerForwardingRules(context.Context, string, ...godo.ForwardingRule) error
+
+	// certificates
+	ListCertificates(context.Context) ([]do.CertificateRow, error)
+	CreateCertificate(context.Context, do.CreateCertificateReq) (*godo.Certificate, error)
+	DeleteCertificate(context.Context, string) error
+
+	// tags
+	ListTags(context.Context) ([]do.TagRow, error)
+	CreateTag(context.Context, string) (*godo.Tag, error)
+	DeleteTag(context.Context, string) error
+	TagResources(context.Context, string, []do.TagResource) error
+	UntagResources(context.Context, string, []do.TagResource) error
+	TagDroplets(context.Context, string, []int) error
+	UntagDroplets(context.Context, string, []int) error
+
+	// projects
+	ListProjects(context.Context) ([]do.ProjectRow, error)
+	GetProject(context.Context, string) (*do.ProjectRow, error)
+	CreateProject(context.Context, do.CreateProjectReq) (*godo.Project, error)
+	UpdateProject(context.Context, string, do.UpdateProjectReq) (*godo.Project, error)
+	DeleteProject(context.Context, string) error
+	ListProjectResources(context.Context, string) ([]do.ProjectResourceRow, error)
+	AssignProjectResources(context.Context, string, []string) error
+
+	// managed databases
+	ListDatabases(context.Context) ([]do.DatabaseRow, error)
+	GetDatabase(context.Context, string) (*godo.Database, error)
+	CreateDatabase(context.Context, do.CreateDatabaseReq) (*godo.Database, error)
+	DeleteDatabase(context.Context, string) error
+	ResizeDatabase(context.Context, string, string, int) error
+	GetDatabaseFirewall(context.Context, string) ([]do.DatabaseFirewallRuleRow, error)
+	SetDatabaseFirewall(context.Context, string, []do.DatabaseFirewallRuleRow) error
+
+	// Spaces access keys
+	ListSpacesKeys(context.Context) ([]do.SpacesKeyRow, error)
+	CreateSpacesKey(context.Context, string, []do.SpacesKeyGrant) (*do.SpacesKeyRow, error)
+	DeleteSpacesKey(context.Context, string) error
 }
 
 type keyMap struct {
@@ -322,6 +364,7 @@ type keyMap struct {
 	TabVPCs      key.Binding
 	TabImages    key.Binding
 	TabAlerts    key.Binding
+	TabResources key.Binding
 
 	ToggleImages key.Binding
 
@@ -385,6 +428,7 @@ func defaultKeys() keyMap {
 		TabVPCs:      key.NewBinding(key.WithKeys("0"), key.WithHelp("0", "vpcs")),
 		TabImages:    key.NewBinding(key.WithKeys("i"), key.WithHelp("i", "images")),
 		TabAlerts:    key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "alert policies")),
+		TabResources: key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "more resources")),
 
 		ToggleImages: key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "toggle user/distro")),
 
@@ -507,27 +551,26 @@ type Model struct {
 	selectedFWID    string
 	pendingDeleteFW string
 
-	// inference / AI tab
-	inferenceClient InferenceAPI // nil = not configured
-	aiModels        []InferenceModel
+	// inference / AI playground
+	inferenceClient *inference.Client // nil = not configured
+	aiModels        []inference.Model
 	aiModelIdx      int
+	aiSurfaceIdx    int
 	aiPromptIn      textinput.Model
 	aiSystemIn      textinput.Model
+	aiParamsIn      textinput.Model
+	aiMessages      []inference.ChatMessage
 	aiResponse      string
 	aiUsageInfo     string
-	aiFocusField    int // 0=model selector, 1=system, 2=prompt
+	aiFocusField    int
 	aiPending       bool
+	aiStreaming     bool
+	// Streaming replies arrive on these; the UI drains one delta per message.
+	aiDeltas chan aiDeltaMsg
+	aiDone   chan aiFinishedMsg
 
-	// spaces tab
-	spacesClient        SpacesAPI // nil = not configured
-	bucketRows          []SpacesBucketRow
-	bucketTable         table.Model
-	selectedBucket      string
-	objectRows          []SpacesObjectRow
-	objectTable         table.Model
-	bucketNameIn        textinput.Model
-	pendingDeleteBucket string
-	pendingDeleteObjKey string
+	// spaces (the object browser is a pane; see panes_spaces.go)
+	spacesClient *spaces.Client // nil = not configured
 
 	// domains tab
 	domainRows            []do.DomainRow
@@ -585,11 +628,11 @@ type Model struct {
 	focusVPCForm int
 
 	// images
-	imageRows      []do.ImageRow
-	imageTable     table.Model
-	imagesMode     string // "user" | "distribution" | "application" | "tag:<name>"
-	imagesTag      string // remembered last filter tag
-	pendingDelImg  int
+	imageRows     []do.ImageRow
+	imageTable    table.Model
+	imagesMode    string // "user" | "distribution" | "application" | "tag:<name>"
+	imagesTag     string // remembered last filter tag
+	pendingDelImg int
 	// extension: rename / transfer inputs + pending values
 	imgRenameIn       textinput.Model
 	imgTransferIn     textinput.Model
@@ -605,42 +648,60 @@ type Model struct {
 	alertForm      alertForm
 
 	// droplet metrics overlay
-	dropletMetrics []do.MetricSample
+	dropletMetrics  []do.MetricSample
+	dropletSeries   []do.MetricSeries
+	metricKindIdx   int
+	metricWindowIdx int
 
 	// extended droplet action inputs (single-field forms)
-	dropSnapNameIn textinput.Model
-	dropResizeIn   textinput.Model
-	dropResizeDisk bool // pending checkbox (toggled with space)
-	dropRenameIn   textinput.Model
-	dropRebuildIn  textinput.Model
+	dropSnapNameIn        textinput.Model
+	dropResizeIn          textinput.Model
+	dropResizeDisk        bool // pending checkbox (toggled with space)
+	dropRenameIn          textinput.Model
+	dropRebuildIn         textinput.Model
 	pendingDropletNewName string
 	pendingDropletNewSize string
 	pendingDropletRebuild string
 	pendingDropletSnap    string
 
 	// extended firewall flows
-	fwNameIn         textinput.Model
-	fwInRulesIn      textinput.Model // raw "tcp:22,tcp:80-90,udp:53" CSV
-	fwOutRulesIn     textinput.Model // raw "tcp:all,udp:all"
-	fwDropletIDsIn   textinput.Model // CSV ints
-	fwTagsIn         textinput.Model // CSV
-	focusFWForm      int
-	fwPickerTable    table.Model
-	fwPickerSelected map[int]bool
-	fwAddRuleProto   textinput.Model
-	fwAddRulePorts   textinput.Model
-	fwAddRuleSrc     textinput.Model // CSV of CIDRs
-	fwAddRuleDir     string          // "in" | "out"
-	focusFWRule      int
+	fwNameIn          textinput.Model
+	fwInRulesIn       textinput.Model // raw "tcp:22,tcp:80-90,udp:53" CSV
+	fwOutRulesIn      textinput.Model // raw "tcp:all,udp:all"
+	fwDropletIDsIn    textinput.Model // CSV ints
+	fwTagsIn          textinput.Model // CSV
+	focusFWForm       int
+	fwPickerTable     table.Model
+	fwPickerSelected  map[int]bool
+	fwAddRuleProto    textinput.Model
+	fwAddRulePorts    textinput.Model
+	fwAddRuleSrc      textinput.Model // CSV of CIDRs
+	fwAddRuleDir      string          // "in" | "out"
+	focusFWRule       int
 	pendingFwInRules  []do.FirewallRuleSpec
 	pendingFwOutRules []do.FirewallRuleSpec
+
+	// resource browser (browse.go)
+	gradientClient *gradient.Client
+	paneStack      []paneFrame
+	pendingPane    string
+	pendingAction  actionSpec
+	pendingSel     paneItem
+	pendingReturn  state
+	formInputs     []textinput.Model
+	formLabels     []string
+	formFocus      int
+	formTitle      string
+	filterIn       textinput.Model
+	detailTitle    string
+	detailText     string
 
 	// misc
 	errText string
 	status  string
 }
 
-func NewModel(api api, opts Options, spacesClient SpacesAPI, inferenceClient InferenceAPI) Model {
+func NewModel(api api, opts Options, spacesClient *spaces.Client, inferenceClient *inference.Client, gradientClient *gradient.Client) Model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Line
 
@@ -747,14 +808,6 @@ func NewModel(api api, opts Options, spacesClient SpacesAPI, inferenceClient Inf
 		table.WithFocused(true), table.WithHeight(12),
 	)
 
-	bucketT := table.New(
-		table.WithColumns([]table.Column{
-			{Title: "Bucket", Width: 40},
-			{Title: "Created", Width: 22},
-		}),
-		table.WithFocused(true), table.WithHeight(14),
-	)
-
 	vpcT := table.New(
 		table.WithColumns([]table.Column{
 			{Title: "Name", Width: 24},
@@ -790,15 +843,6 @@ func NewModel(api api, opts Options, spacesClient SpacesAPI, inferenceClient Inf
 		table.WithFocused(true), table.WithHeight(14),
 	)
 
-	objectT := table.New(
-		table.WithColumns([]table.Column{
-			{Title: "Key", Width: 42},
-			{Title: "Size", Width: 12},
-			{Title: "Modified", Width: 22},
-		}),
-		table.WithFocused(true), table.WithHeight(14),
-	)
-
 	m := Model{
 		api:               api,
 		ctx:               context.Background(),
@@ -821,22 +865,48 @@ func NewModel(api api, opts Options, spacesClient SpacesAPI, inferenceClient Inf
 		domainRecordTable: recT,
 		spacesClient:      spacesClient,
 		inferenceClient:   inferenceClient,
-		bucketTable:       bucketT,
-		objectTable:       objectT,
+		gradientClient:    gradientClient,
 		vpcTable:          vpcT,
 		imageTable:        imgT,
 		alertTable:        alertT,
 		imagesMode:        "user",
-		sshSelected:       map[int]bool{},
-		fwPickerTable:     table.New(table.WithColumns(dCols), table.WithFocused(true), table.WithHeight(14)),
-		fwPickerSelected:  map[int]bool{},
-		status:            "Press r to refresh (droplets tab)",
+		// The conversational surfaces stream by default; `S` turns it off.
+		aiStreaming:      true,
+		sshSelected:      map[int]bool{},
+		fwPickerTable:    table.New(table.WithColumns(dCols), table.WithFocused(true), table.WithHeight(14)),
+		fwPickerSelected: map[int]bool{},
+		status:           "Press r to refresh (droplets tab)",
 	}
 
-	m.initDropletCreateForm()
-	m.initVolumeCreateForm()
+	m.initAllForms()
 
 	return m
+}
+
+// initAllForms gives every text input a usable zero state. bubbles' textinput
+// carries a cursor that Focus() dereferences, so a field left as the struct's
+// zero value panics the moment a key reaches it — and the forms that build
+// themselves on entry are one unexpected transition away from that.
+func (m *Model) initAllForms() {
+	m.initDropletCreateForm()
+	m.initVolumeCreateForm()
+	m.initDomainForms()
+	m.initVPCCreateForm()
+	m.initFirewallCreateForm()
+	m.initFirewallRuleForm()
+	m.initImageForms()
+	m.initDropletActionForms()
+	m.initAlertForm()
+
+	m.resizeIn = newInput("New size (GB)", "e.g. 200")
+	m.snapNameIn = newInput("Snapshot name", "my-snapshot")
+	m.createIPIn = newInput("Region", "fra1")
+	m.filterIn = newInput("Filter", "terms ANDed, -term excludes")
+	m.aiSystemIn = newInput("System", "You are a helpful assistant.")
+	m.aiSystemIn.SetValue("You are a helpful assistant.")
+	m.aiPromptIn = newInput("Prompt", "Ask something...")
+	m.aiParamsIn = newInput("Params", "temperature=0.2 max_tokens=800 tools=@tools.json")
+	m.aiFocusField = aiFieldPrompt
 }
 
 func (m Model) Init() tea.Cmd {
@@ -861,11 +931,7 @@ type domainRecordsLoadedMsg struct {
 	domain string
 	rows   []do.DomainRecordRow
 }
-type aiModelsLoadedMsg struct{ models []InferenceModel }
-type aiResponseMsg struct {
-	text      string
-	usageInfo string
-}
+type aiModelsLoadedMsg struct{ models []inference.Model }
 type accountLoadedMsg struct {
 	acc *do.AccountInfo
 	bal *do.BalanceInfo
@@ -876,13 +942,10 @@ type imagesLoadedMsg struct {
 	mode string // "user" | "distribution" | "application" | "tag:<name>"
 }
 type alertsLoadedMsg struct{ rows []do.AlertPolicyRow }
-type dropletMetricsLoadedMsg struct{ samples []do.MetricSample }
-type bucketsLoadedMsg struct{ rows []SpacesBucketRow }
-type objectsLoadedMsg struct {
-	bucket string
-	rows   []SpacesObjectRow
+type dropletMetricsLoadedMsg struct {
+	samples []do.MetricSample
+	series  []do.MetricSeries
 }
-
 type apiDoneMsg struct {
 	act    actionKind
 	status string
@@ -908,12 +971,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.firewallTable.SetHeight(h)
 		m.domainTable.SetHeight(h)
 		m.domainRecordTable.SetHeight(max(6, h-10))
-		m.bucketTable.SetHeight(h)
-		m.objectTable.SetHeight(h)
 		m.vpcTable.SetHeight(h)
 		m.imageTable.SetHeight(h)
 		m.alertTable.SetHeight(h)
 		m.fwPickerTable.SetHeight(h)
+		for i := range m.paneStack {
+			m.paneStack[i].table.SetHeight(max(8, m.height-11))
+		}
 
 	case spinner.TickMsg:
 		var cmd tea.Cmd
@@ -1015,29 +1079,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.aiModels = msg.models
 		m.status = fmt.Sprintf("Loaded %d model(s)", len(m.aiModels))
 
-	case aiResponseMsg:
+	case aiDeltaMsg:
+		m.aiResponse += msg.text
+		if m.aiDeltas != nil {
+			cmds = append(cmds, waitAIDeltaCmd(m.aiDeltas, m.aiDone))
+		}
+
+	case aiFinishedMsg:
 		m.busy = false
-		m.errText = ""
 		m.aiPending = false
+		m.aiDeltas = nil
+		m.aiDone = nil
+		if msg.err != nil {
+			m.errText = msg.err.Error()
+			m.status = "Error"
+			m.logOp("ai.request", aiSurfaces[m.aiSurfaceIdx].name, msg.err.Error())
+			break
+		}
+		m.errText = ""
 		m.aiResponse = msg.text
-		m.aiUsageInfo = msg.usageInfo
+		m.aiUsageInfo = msg.usage
 		m.status = "Response received"
-
-	case bucketsLoadedMsg:
-		m.busy = false
-		m.errText = ""
-		m.bucketRows = msg.rows
-		m.bucketTable.SetRows(toBucketRows(m.bucketRows))
-		m.status = fmt.Sprintf("Loaded %d bucket(s)", len(m.bucketRows))
-
-	case objectsLoadedMsg:
-		m.busy = false
-		m.errText = ""
-		m.selectedBucket = msg.bucket
-		m.objectRows = msg.rows
-		m.objectTable.SetRows(toObjectRows(m.objectRows))
-		m.status = fmt.Sprintf("Loaded %d object(s) in %s", len(m.objectRows), msg.bucket)
-		m.st = stateSpaceObjects
+		// Keep the conversational surfaces conversational: the turn that just
+		// completed becomes context for the next one.
+		if aiSurfaces[m.aiSurfaceIdx].streams {
+			m.aiMessages = append(m.aiMessages, inference.ChatMessage{Role: "assistant", Content: msg.text})
+		}
 
 	case accountLoadedMsg:
 		m.busy = false
@@ -1072,8 +1139,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		m.errText = ""
 		m.dropletMetrics = msg.samples
+		m.dropletSeries = msg.series
 		m.status = fmt.Sprintf("Loaded %d CPU sample(s)", len(m.dropletMetrics))
 		m.st = stateDropletMetrics
+
+	case paneLoadedMsg:
+		m.busy = false
+		m.errText = ""
+		m = m.applyPaneData(msg)
+		if f, ok := m.currentFrame(); ok {
+			m.status = filterStatus(f)
+		}
+
+	case paneDetailMsg:
+		m.busy = false
+		m.errText = ""
+		m.detailTitle = msg.title
+		m.detailText = msg.text
+		m.st = stateBrowseDetail
 
 	case apiDoneMsg:
 		m.busy = false
@@ -1114,12 +1197,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case actDeleteFirewall:
 			m.st = stateFirewalls
-
-		case actCreateBucket, actDeleteBucket:
-			m.st = stateSpaces
-
-		case actDeleteObject:
-			m.st = stateSpaceObjects
 
 		case actCreateDomain, actDeleteDomain:
 			m.st = stateDomains
@@ -1163,12 +1240,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.refreshReservedIPsCmd())
 		case msg.act == actDeleteFirewall:
 			cmds = append(cmds, m.refreshFirewallsCmd())
-		case msg.act == actCreateBucket || msg.act == actDeleteBucket:
-			cmds = append(cmds, m.refreshBucketsCmd())
-		case msg.act == actDeleteObject:
-			if m.selectedBucket != "" {
-				cmds = append(cmds, m.loadObjectsCmd(m.selectedBucket))
-			}
 		case msg.act == actCreateDomain || msg.act == actDeleteDomain:
 			cmds = append(cmds, m.refreshDomainsCmd())
 		case msg.act == actCreateDNSRecord || msg.act == actDeleteDNSRecord:
@@ -1203,6 +1274,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.refreshImagesCmd(m.imagesMode))
 		case msg.act == actCreateAlertPolicy:
 			cmds = append(cmds, m.refreshAlertsCmd())
+		case msg.act == actPaneAction:
+			if depth := len(m.paneStack) - 1; depth >= 0 {
+				f := m.paneStack[depth]
+				cmds = append(cmds, m.loadPaneCmd(f.paneID, f.parent, depth))
+			}
 		}
 
 	case tea.KeyMsg:
@@ -1265,15 +1341,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				tabSwitched = true
 			case key.Matches(msg, m.keys.TabSpaces):
-				m.st = stateSpaces
-				m.status = "Spaces"
-				if len(m.bucketRows) == 0 && m.spacesClient != nil {
-					cmds = append(cmds, m.refreshBucketsCmd())
-				}
+				m.paneStack = nil
+				m, cmds = m.openPane(paneSpacesBuckets, paneItem{}, cmds)
 				tabSwitched = true
 			case key.Matches(msg, m.keys.TabAI):
 				m.st = stateAI
-				m.status = "AI Inference"
+				m.status = "AI Playground"
+				// Entering the tab puts the cursor in the prompt, so the user
+				// can type straight away.
+				m = m.focusAIField()
 				if len(m.aiModels) == 0 && m.inferenceClient != nil {
 					cmds = append(cmds, m.loadAIModelsCmd())
 				}
@@ -1305,6 +1381,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if len(m.alertRows) == 0 {
 					cmds = append(cmds, m.refreshAlertsCmd())
 				}
+				tabSwitched = true
+			case key.Matches(msg, m.keys.TabResources):
+				// Everything past the original tabs lives behind the resource
+				// menu — there are more resources than there are free keys.
+				m.paneStack = nil
+				m, cmds = m.openPane(paneMenu, paneItem{}, cmds)
 				tabSwitched = true
 			}
 		}
@@ -1353,12 +1435,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m, cmds = m.updateDomainRecords(msg, cmds)
 		case stateCreateRecord:
 			m, cmds = m.updateCreateRecord(msg, cmds)
-		case stateSpaces:
-			m, cmds = m.updateSpaces(msg, cmds)
-		case stateSpaceObjects:
-			m, cmds = m.updateSpaceObjects(msg, cmds)
-		case stateCreateBucket:
-			m, cmds = m.updateCreateBucket(msg, cmds)
 		case stateAI:
 			m, cmds = m.updateAI(msg, cmds)
 		case stateAccount:
@@ -1399,6 +1475,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m, cmds = m.updateDropletMetrics(msg, cmds)
 		case stateOpsLog:
 			m, cmds = m.updateOps(msg, cmds)
+		case stateBrowse:
+			m, cmds = m.updateBrowse(msg, cmds)
+		case stateBrowseForm:
+			m, cmds = m.updateBrowseForm(msg, cmds)
+		case stateBrowseFilter:
+			m, cmds = m.updateBrowseFilter(msg, cmds)
+		case stateBrowseDetail:
+			m, cmds = m.updateBrowseDetail(msg, cmds)
 		case stateConfirm:
 			m, cmds = m.updateConfirm(msg, cmds)
 		}
@@ -1450,14 +1534,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.domainRecordTable, cmd = m.domainRecordTable.Update(msg)
 		cmds = append(cmds, cmd)
-	case stateSpaces:
-		var cmd tea.Cmd
-		m.bucketTable, cmd = m.bucketTable.Update(msg)
-		cmds = append(cmds, cmd)
-	case stateSpaceObjects:
-		var cmd tea.Cmd
-		m.objectTable, cmd = m.objectTable.Update(msg)
-		cmds = append(cmds, cmd)
 	case stateVolumeDetails:
 		var cmd tea.Cmd
 		m.volSnapTable, cmd = m.volSnapTable.Update(msg)
@@ -1478,13 +1554,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.fwPickerTable, cmd = m.fwPickerTable.Update(msg)
 		cmds = append(cmds, cmd)
+	case stateBrowse:
+		if depth := len(m.paneStack) - 1; depth >= 0 {
+			var cmd tea.Cmd
+			m.paneStack[depth].table, cmd = m.paneStack[depth].table.Update(msg)
+			cmds = append(cmds, cmd)
+		}
 	}
 
 	return m, tea.Batch(cmds...)
 }
 
 func (m Model) View() string {
-	title := lipgloss.NewStyle().Bold(true).Render("DO TUI  |  1=Drop 2=Vol 3=Snap 4=IPs 5=FW 6=Dom 7=Spaces 8=AI 9=Acct 0=VPCs i=Img m=Alerts l=Ops")
+	title := lipgloss.NewStyle().Bold(true).Render("DO TUI | 1=Drop 2=Vol 3=Snap 4=IPs 5=FW 6=Dom 7=Spaces 8=AI 9=Acct 0=VPCs i=Img m=Alerts g=More l=Ops")
 	top := title + "\n"
 
 	if m.busy {
@@ -1538,12 +1620,6 @@ func (m Model) View() string {
 		return top + m.viewDomainRecords()
 	case stateCreateRecord:
 		return top + m.viewCreateRecord()
-	case stateSpaces:
-		return top + m.viewSpaces()
-	case stateSpaceObjects:
-		return top + m.viewSpaceObjects()
-	case stateCreateBucket:
-		return top + m.viewCreateBucket()
 	case stateAI:
 		return top + m.viewAI()
 	case stateAccount:
@@ -1584,6 +1660,14 @@ func (m Model) View() string {
 		return top + m.viewDropletMetrics()
 	case stateOpsLog:
 		return top + m.viewOps()
+	case stateBrowse:
+		return top + m.viewBrowse()
+	case stateBrowseForm:
+		return top + m.viewBrowseForm()
+	case stateBrowseFilter:
+		return top + m.viewBrowseFilter()
+	case stateBrowseDetail:
+		return top + m.viewBrowseDetail()
 	case stateConfirm:
 		return top + m.viewConfirm()
 	default:
@@ -1596,7 +1680,7 @@ func (m Model) footer() string {
 }
 
 func (m Model) viewDroplets() string {
-	legend := lipgloss.NewStyle().Faint(true).Render("Keys: r refresh | enter details | c create | d delete | o/p/s/b power | q quit")
+	legend := lipgloss.NewStyle().Faint(true).Render("Keys: r refresh | enter details | c create | d delete | o/p/s/b power | B bulk | q quit")
 	body := m.dropletTable.View()
 	if len(m.dropletRows) == 0 {
 		body = body + "\n" + lipgloss.NewStyle().Faint(true).Render("No droplets found. Press 'c' to create one.")
@@ -1632,8 +1716,8 @@ func (m Model) viewDetails() string {
 
 	b.WriteString("\n")
 	b.WriteString(lipgloss.NewStyle().Faint(true).Render(
-		"Keys: esc back | r refresh | o/p/s/b power | d delete | "+
-			"S snap | E resize | B rebuild | M rename | Y power-cycle | "+
+		"Keys: esc back | r refresh | o/p/s/b power | d delete | " +
+			"S snap | E resize | B rebuild | M rename | Y power-cycle | " +
 			"U backups | I ipv6 | V priv-net | W pw-reset | G graph CPU"))
 	return b.String()
 }
@@ -1721,6 +1805,9 @@ func (m Model) updateDroplets(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea.Cmd) {
 		m = m.confirmDropletAction(actShutdown, "Shutdown", stateDroplets)
 	case key.Matches(k, m.keys.Reboot):
 		m = m.confirmDropletAction(actReboot, "Reboot", stateDroplets)
+
+	case k.String() == "B":
+		return m.beginBulkDropletAction(cmds)
 	}
 
 	return m, cmds
@@ -2037,6 +2124,10 @@ func (m Model) updateConfirm(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea.Cmd) {
 		}
 
 		switch m.pendingAct {
+		case actPaneAction:
+			m.st = m.pendingReturn
+			return m, append(cmds, m.runPaneActionCmd())
+
 		case actCreateDroplet:
 			if m.pendingCreateDroplet == nil {
 				m.errText = "internal: pending droplet req is nil"
@@ -2133,20 +2224,6 @@ func (m Model) updateConfirm(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea.Cmd) {
 			id := m.pendingDeleteRecordID
 			m.pendingDeleteRecordID = 0
 			cmds = append(cmds, m.deleteDNSRecordCmd(m.selectedDomain, id))
-			return m, cmds
-
-		case actCreateBucket:
-			cmds = append(cmds, m.createBucketCmd())
-			return m, cmds
-		case actDeleteBucket:
-			name := m.pendingDeleteBucket
-			m.pendingDeleteBucket = ""
-			cmds = append(cmds, m.deleteBucketCmd(name))
-			return m, cmds
-		case actDeleteObject:
-			k := m.pendingDeleteObjKey
-			m.pendingDeleteObjKey = ""
-			cmds = append(cmds, m.deleteObjectCmd(m.selectedBucket, k))
 			return m, cmds
 
 		case actCreateVPC:
@@ -2638,12 +2715,6 @@ func actToString(a actionKind) string {
 		return "dns.create"
 	case actDeleteDNSRecord:
 		return "dns.delete"
-	case actCreateBucket:
-		return "spaces.bucket.create"
-	case actDeleteBucket:
-		return "spaces.bucket.delete"
-	case actDeleteObject:
-		return "spaces.object.delete"
 	case actCreateVPC:
 		return "vpc.create"
 	case actDeleteVPC:
@@ -2690,6 +2761,8 @@ func actToString(a actionKind) string {
 		return "image.convert"
 	case actCreateAlertPolicy:
 		return "alert.create"
+	case actPaneAction:
+		return "resource.action"
 	default:
 		return "unknown"
 	}
@@ -2801,4 +2874,39 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// The forms below build themselves lazily when their screen is entered, which
+// leaves their inputs as zero values until then. These give each one a valid
+// starting state at construction; the lazy builders still run and overwrite
+// them with per-row placeholders.
+
+func (m *Model) initDomainForms() {
+	m.domainNameIn = newInput("Domain name", "example.com")
+	m.domainIPIn = newInput("IP address (optional)", "203.0.113.10")
+	m.recTypeIn = newInput("Type (A/AAAA/CNAME/MX/TXT…)", "A")
+	m.recNameIn = newInput("Name", "@ or www")
+	m.recDataIn = newInput("Data", "203.0.113.10")
+	m.recTTLIn = newInput("TTL", "1800")
+	m.recPrioIn = newInput("Priority (MX/SRV)", "10")
+}
+
+func (m *Model) initFirewallRuleForm() {
+	m.fwAddRuleProto = newInput("Protocol (tcp|udp|icmp)", "tcp")
+	m.fwAddRulePorts = newInput("Ports", "22 or 80-90 or all")
+	m.fwAddRuleSrc = newInput("Sources (CSV CIDRs)", "0.0.0.0/0,::/0")
+	m.fwAddRuleDir = "in"
+}
+
+func (m *Model) initImageForms() {
+	m.imgRenameIn = newInput("New name", "")
+	m.imgTransferIn = newInput("Target region", "fra1")
+	m.imgTagFilterIn = newInput("Tag", "")
+}
+
+func (m *Model) initDropletActionForms() {
+	m.dropSnapNameIn = newInput("Snapshot name", "droplet-snap")
+	m.dropResizeIn = newInput("New size slug", "s-2vcpu-2gb")
+	m.dropRenameIn = newInput("New name", "")
+	m.dropRebuildIn = newInput("Image slug or ID", "ubuntu-24-04-x64")
 }

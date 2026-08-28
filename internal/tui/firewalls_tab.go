@@ -51,16 +51,28 @@ func (m Model) updateFirewallDetails(k tea.KeyMsg, cmds []tea.Cmd) (Model, []tea
 		return m, cmds
 	}
 	switch {
+	case k.String() == "X":
+		if m.firewallDetails != nil {
+			return m.beginRemoveFirewallRule(cmds)
+		}
+	case k.String() == "t":
+		if m.firewallDetails != nil {
+			return m.beginFirewallTags(true, cmds)
+		}
+	case k.String() == "T":
+		if m.firewallDetails != nil {
+			return m.beginFirewallTags(false, cmds)
+		}
 	case key.Matches(k, m.keys.Refresh):
 		if m.selectedFWID != "" {
 			cmds = append(cmds, m.loadFirewallDetailsCmd(m.selectedFWID))
 		}
 	case key.Matches(k, m.keys.Delete):
 		if m.firewallDetails != nil {
-			m.pendingDeleteFW = m.firewallDetails.Row.ID
+			m.pendingDeleteFW = m.firewallID()
 			m.pendingAct = actDeleteFirewall
 			m.confirmReturn = stateFirewallDetails
-			m.confirmText = fmt.Sprintf("Delete firewall %q?\nThis cannot be undone.", m.firewallDetails.Row.Name)
+			m.confirmText = fmt.Sprintf("Delete firewall %q?\nThis cannot be undone.", m.firewallName())
 			m.st = stateConfirm
 		}
 	default:
@@ -99,20 +111,21 @@ func (m Model) viewFirewallDetails() string {
 	if len(fw.Inbound) == 0 {
 		b.WriteString("  (none)\n")
 	}
-	for _, r := range fw.Inbound {
-		fmt.Fprintf(&b, "  %s\n", r)
+	for i, r := range fw.Inbound {
+		fmt.Fprintf(&b, "  [%d] %s\n", i+1, r)
 	}
 	b.WriteString("\n")
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render("Outbound rules:") + "\n")
 	if len(fw.Outbound) == 0 {
 		b.WriteString("  (none)\n")
 	}
-	for _, r := range fw.Outbound {
-		fmt.Fprintf(&b, "  %s\n", r)
+	for i, r := range fw.Outbound {
+		fmt.Fprintf(&b, "  [%d] %s\n", i+1, r)
 	}
 	b.WriteString("\n")
 	b.WriteString(lipgloss.NewStyle().Faint(true).Render(
-		"Keys: esc back | r refresh | d delete | a add droplets | x remove droplets | c add rule | q quit") + "\n")
+		"Keys: esc back | r refresh | d delete | a add droplets | x remove droplets\n"+
+			"      c add rule | X remove rule | t add tags | T remove tags | q quit") + "\n")
 	return b.String() + m.footer()
 }
 

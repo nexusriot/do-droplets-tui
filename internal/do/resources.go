@@ -121,6 +121,12 @@ type FirewallDetails struct {
 	Outbound []string
 	Tags     []string
 	Droplets []int
+
+	// The rules exactly as the API returned them. Removing a rule means
+	// sending back an object that matches an existing one field for field,
+	// so the display strings above are not enough on their own.
+	InboundRaw  []godo.InboundRule
+	OutboundRaw []godo.OutboundRule
 }
 
 func (c *Client) ListFirewalls(ctx context.Context) ([]FirewallRow, error) {
@@ -167,8 +173,10 @@ func (c *Client) GetFirewall(ctx context.Context, id string) (*FirewallDetails, 
 			InboundCount:  len(fw.InboundRules),
 			OutboundCount: len(fw.OutboundRules),
 		},
-		Tags:     fw.Tags,
-		Droplets: fw.DropletIDs,
+		Tags:        fw.Tags,
+		Droplets:    fw.DropletIDs,
+		InboundRaw:  fw.InboundRules,
+		OutboundRaw: fw.OutboundRules,
 	}
 	for _, r := range fw.InboundRules {
 		src := ""

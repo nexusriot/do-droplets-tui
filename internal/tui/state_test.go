@@ -11,7 +11,7 @@ func TestTabSwitchAllowed(t *testing.T) {
 	allowed := []state{
 		stateDroplets, stateVolumes, stateOpsLog,
 		stateSnapshots, stateReservedIPs, stateFirewalls,
-		stateDomains, stateSpaces,
+		stateDomains,
 		stateAccount, stateVPCs, stateImages, stateAlerts,
 	}
 	for _, s := range allowed {
@@ -26,12 +26,15 @@ func TestTabSwitchAllowed(t *testing.T) {
 		stateConfirm,
 		stateDetails,
 		stateCreateDroplet, stateCreateVolume, stateCreateReservedIP,
-		stateCreateDomain, stateCreateRecord, stateCreateBucket,
+		stateCreateDomain, stateCreateRecord,
 		stateCreateVPC,
 		stateResizeVolume, stateSnapshotName,
 		statePickSSHKeys, stateAttachVolume, stateAssignReservedIP,
 		stateFirewallDetails, stateVolumeDetails,
-		stateDomainRecords, stateSpaceObjects,
+		stateDomainRecords,
+		// The resource browser binds single letters of its own, so a tab key
+		// must not shadow them; `esc` walks back out instead.
+		stateBrowse, stateBrowseForm, stateBrowseFilter, stateBrowseDetail,
 		// stateAI has text inputs and was deliberately removed from the
 		// allow-list — covered explicitly so a future "re-add to allowed"
 		// regression breaks this test.
@@ -85,13 +88,14 @@ func TestInTextInputState(t *testing.T) {
 	// types into. Plain `q` must not quit while we're here.
 	inputs := []state{
 		stateCreateDroplet, stateCreateVolume, stateCreateReservedIP,
-		stateCreateDomain, stateCreateRecord, stateCreateBucket,
+		stateCreateDomain, stateCreateRecord,
 		stateCreateVPC,
 		stateResizeVolume, stateSnapshotName,
 		stateAI,
 		stateDropletSnapName, stateDropletResize,
 		stateDropletRename, stateDropletRebuild,
 		stateCreateFirewall, stateFirewallAddRule,
+		stateBrowseForm, stateBrowseFilter,
 	}
 	for _, s := range inputs {
 		if !inTextInputState(s) {
@@ -104,11 +108,12 @@ func TestInTextInputState(t *testing.T) {
 		stateDroplets, stateVolumes, stateOpsLog,
 		stateDetails, stateVolumeDetails, stateFirewallDetails,
 		stateSnapshots, stateReservedIPs, stateFirewalls,
-		stateDomains, stateSpaces,
+		stateDomains,
 		stateAccount, stateVPCs, stateImages, stateAlerts,
 		stateConfirm,
 		statePickSSHKeys, stateAttachVolume, stateAssignReservedIP,
 		stateFirewallAddDroplets, stateFirewallRemoveDroplets,
+		stateBrowse, stateBrowseDetail,
 	}
 	for _, s := range nonInputs {
 		if inTextInputState(s) {

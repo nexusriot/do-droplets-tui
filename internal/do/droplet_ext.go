@@ -175,3 +175,14 @@ func toOutbound(rules []FirewallRuleSpec) []godo.OutboundRule {
 	}
 	return out
 }
+
+// RemoveFirewallRulesRaw deletes rules by echoing back the exact objects the
+// API handed out in GetFirewall. The spec-based RemoveFirewallRules can only
+// remove a rule whose sources it can reconstruct; this one always matches.
+func (c *Client) RemoveFirewallRulesRaw(ctx context.Context, fwID string, inbound []godo.InboundRule, outbound []godo.OutboundRule) error {
+	_, err := c.godo.Firewalls.RemoveRules(ctx, strings.TrimSpace(fwID), &godo.FirewallRulesRequest{
+		InboundRules:  inbound,
+		OutboundRules: outbound,
+	})
+	return err
+}
